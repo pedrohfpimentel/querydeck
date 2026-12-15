@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from rich.text import Text
@@ -15,6 +16,9 @@ from querydeck.row_detail import RowDetailScreen
 
 ROW_BATCH = 2000
 """Rows added to the result table per screen refresh."""
+
+CELL_MAX_CHARS = 60
+"""Longer values are cut in the grid (with "…"); the row sheet shows them whole."""
 
 WELCOME_SQL = """-- Escreva sua consulta e pressione F5 (ou Ctrl+J)
 SELECT 1 AS pronto;
@@ -47,9 +51,13 @@ def render_cell(value: Any) -> Text:
         return Text("NULL", style="italic dim")
     if isinstance(value, bool):
         return Text(str(value).lower(), style="cyan")
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float, Decimal)):
         return Text(str(value), style="bright_cyan", justify="right")
-    return Text(str(value).replace("\n", " ↵ "))
+    text = str(value).replace("\n", " ↵ ")
+    if len(text) > CELL_MAX_CHARS:
+        # Keep the grid narrow; the row sheet (Enter) shows the full value.
+        return Text.assemble(text[: CELL_MAX_CHARS - 1], ("…", "dim"))
+    return Text(text)
 
 
 class QueryTab(TabPane):

@@ -43,6 +43,32 @@ def test_no_row_limit_by_default() -> None:
     assert not result.truncated
 
 
+def test_colons_in_literals_are_not_parameters() -> None:
+    # text() used to read ":1" and ":abc" as bind parameters and fail.
+    database = Database("sqlite:///:memory:")
+    result = database.execute("""SELECT '{"a":1}' AS j, ':abc' AS c, '10:30' AS h""")
+    database.dispose()
+    assert result.rows == [('{"a":1}', ":abc", "10:30")]
+
+
+def test_sql_reaches_the_driver_without_parameters(monkeypatch) -> None:
+    # With no parameters, drivers like PyMySQL never apply "%" formatting,
+    # so LIKE '%x%' works on MySQL too.
+    database = Database("sqlite:///:memory:")
+    calls = []
+    original = database.engine.dialect.do_execute_no_params
+
+    def spy(cursor, statement, context=None):
+        calls.append(statement)
+        return original(cursor, statement, context)
+
+    monkeypatch.setattr(database.engine.dialect, "do_execute_no_params", spy)
+    result = database.execute("SELECT 'ab%cd' LIKE '%c%' AS ok")
+    database.dispose()
+    assert calls == ["SELECT 'ab%cd' LIKE '%c%' AS ok"]
+    assert result.rows == [(1,)]
+
+
 def test_row_limit() -> None:
     database = Database("sqlite:///:memory:", row_limit=2)
     result = database.execute("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3")

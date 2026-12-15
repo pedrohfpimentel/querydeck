@@ -131,7 +131,11 @@ class Database:
     def execute(self, sql: str) -> QueryResult:
         started = perf_counter()
         with self.engine.connect() as connection:
-            cursor = connection.execute(text(sql))
+            # Send the SQL to the driver exactly as typed. text() would read
+            # ":name" as a bind parameter (breaking literals like '{"a":1}'), and
+            # no_parameters keeps drivers such as PyMySQL from treating "%" in
+            # LIKE '%x%' as a format placeholder.
+            cursor = connection.exec_driver_sql(sql, execution_options={"no_parameters": True})
             if not cursor.returns_rows:
                 affected = cursor.rowcount if cursor.rowcount >= 0 else None
                 self._finish(connection)
