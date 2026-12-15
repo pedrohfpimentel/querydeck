@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "querydeck"
+version = "0.1.0"
+description = "A pleasant, read-only-first SQL client for the terminal"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "sqlalchemy>=2.0,<3",
+  "sqlparse>=0.5,<1",
+  "textual>=0.80,<2",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2,<4"]
+mysql = ["pymysql>=1.1,<2"]
+all = ["psycopg[binary]>=3.2,<4", "pymysql>=1.1,<2"]
+dev = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2"]
+
+[project.scripts]
+querydeck = "querydeck.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/querydeck"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

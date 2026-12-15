@@ -1,0 +1,2 @@
+# Sempre LF no repositório, mesmo editando no Windows: o Linux e o zsh exigem.
+* text=auto eol=lf

@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.env
+
+# Exportações e evidências podem conter dados de clientes: nunca versionar.
+exports/
+evidencias/
+*.csv
+*.tsv
+*.xlsx
+*.sql.gz
+
+# Bancos SQLite usados em testes manuais.
+*.db
+*.sqlite
+*.sqlite3
+
+# Anotações locais de contexto (servidores, acessos).
+*contexto*.md
