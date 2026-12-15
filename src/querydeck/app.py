@@ -11,8 +11,10 @@ from textual.widgets.tree import TreeNode
 
 from querydeck.catalog import CatalogFilter, CatalogTree, TableDetailScreen, TableRef, column_label
 from querydeck.database import ColumnHit, ColumnInfo, Database, QueryResult
+from querydeck.export import TABLE_CHOICES, ExportScreen, export_directory, write_export
 from querydeck.finder import ColumnJumpScreen, ColumnSearchScreen
 from querydeck.history import HistoryEntry, HistoryScreen, QueryHistory
+from querydeck.row_detail import RowDetailScreen
 from querydeck.security import validate_read_only
 from querydeck.tabs import QueryTab
 
@@ -86,6 +88,8 @@ class QueryDeckApp(App[None]):
         # Priority: inside the editor Ctrl+F would delete the next word.
         Binding("ctrl+f", "search_columns", "Buscar coluna", priority=True),
         Binding("ctrl+g", "jump_column", "Ir p/ coluna", priority=True),
+        # Priority: in the editor Ctrl+E would go to the end of the line (End still does).
+        Binding("ctrl+e", "export", "Exportar", priority=True),
         ("ctrl+r", "show_history", "Histórico"),
         ("ctrl+l", "focus_editor", "Editor"),
         ("ctrl+b", "toggle_catalog", "Catálogo"),
@@ -99,12 +103,14 @@ class QueryDeckApp(App[None]):
         allow_write: bool = False,
         row_limit: int | None = None,
         history: QueryHistory | None = None,
+        export_dir: str | None = None,
     ) -> None:
         super().__init__()
         self.initial_url = url
         self.allow_write = allow_write
         self.row_limit = row_limit
         self.history = history or QueryHistory()
+        self.export_dir = export_directory(export_dir)
         self.database: Database | None = None
         self.connection_status = "Desconectado"
         self._tab_counter = 1
@@ -482,6 +488,55 @@ class QueryDeckApp(App[None]):
         tab.table.focus()
         tab.table.scroll_to_column(index)
         self.notify(f"Coluna {name}", timeout=2)
+
+    # --- export (Ctrl+E) ---------------------------------------------------------
+
+    def action_export(self) -> None:
+        screen = self.screen
+        if isinstance(screen, RowDetailScreen):
+            # In the row sheet, Ctrl+E exports the row being shown.
+            columns, row = screen.current_row()
+            self._export_in_background("row-json", QueryResult(columns, [row], 0.0), row)
+            return
+        if self._tabs_blocked():
+            return
+        tab = self.active_tab
+        result = tab.last_result
+        if result is None:
+            self.notify("Execute uma consulta antes de exportar.", severity="warning")
+            return
+        self.push_screen(
+            ExportScreen(has_table=bool(result.columns), directory=self.export_dir),
+            lambda choice: self._export_chosen(tab, result, choice),
+        )
+
+    def _export_chosen(self, tab: QueryTab, result: QueryResult, choice: str | None) -> None:
+        if choice is None:
+            return
+        if choice in TABLE_CHOICES and not result.columns:
+            self.notify("Este comando não tem resultado em tabela.", severity="warning")
+            return
+        row = None
+        if choice == "row-json":
+            index = tab.table.cursor_row
+            if not 0 <= index < len(result.rows):
+                self.notify("Nenhuma linha selecionada.", severity="warning")
+                return
+            row = result.rows[index]
+        self._export_in_background(choice, result, row)
+
+    @work(thread=True, group="export")
+    def _export_in_background(self, choice: str, result: QueryResult, row: tuple | None) -> None:
+        # A worker thread: building a big CSV must not freeze the screen.
+        try:
+            path = write_export(choice, result, self.export_dir, row=row)
+        except Exception as error:
+            self.call_from_thread(self.notify, f"Não foi possível exportar: {error}", severity="error")
+            return
+        message = f"Exportado em {path}"
+        if result.truncated and choice != "row-json":
+            message += f"\nSó {len(result.rows)} linhas: o resultado foi limitado por --limit."
+        self.call_from_thread(self.notify, message, timeout=10)
 
     # --- misc -----------------------------------------------------------------
 

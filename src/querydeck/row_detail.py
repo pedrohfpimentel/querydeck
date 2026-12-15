@@ -72,11 +72,18 @@ class RowDetailScreen(ModalScreen[int]):
             yield Input(placeholder="Filtrar campos (ex.: tel)", id="detail-filter")
             with VerticalScroll(id="detail-fields"):
                 yield Static(id="detail-body")
-            yield Static("↑/↓ linha anterior/próxima  •  PgUp/PgDn rolar  •  Esc fechar", id="detail-help")
+            yield Static(
+                "↑/↓ linha anterior/próxima  •  PgUp/PgDn rolar  •  Ctrl+E exportar a linha em JSON  •  Esc fechar",
+                id="detail-help",
+            )
 
     def on_mount(self) -> None:
         self.refresh_fields()
         self.query_one("#detail-filter", Input).focus()
+
+    def current_row(self) -> tuple[list[str], tuple[Any, ...]]:
+        """Columns and values of the row being shown (for Ctrl+E)."""
+        return self._columns, self._rows[self.row_index]
 
     def visible_fields(self) -> list[tuple[str, Any]]:
         term = self.query_one("#detail-filter", Input).value.strip().casefold()

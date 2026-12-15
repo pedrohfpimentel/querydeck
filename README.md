@@ -57,12 +57,31 @@ Use `--allow-write` somente quando quiser liberar comandos de alteração.
 | `Ctrl+W` | fechar a aba atual (a última não fecha) |
 | `Alt+←` / `Alt+→` | aba anterior / próxima (ou clique no nome da aba) |
 | `Ctrl+R` | histórico de consultas (Enter ou duplo clique leva a consulta para o editor) |
+| `Ctrl+E` | exportar o resultado (CSV, JSON, linha atual, evidência em Markdown); na ficha, exporta a linha mostrada |
 | `Ctrl+L` | focar no editor |
 | `Ctrl+Q` | sair |
 
 A busca de colunas (`Ctrl+F`) lê só a estrutura do banco (nomes, tipos e comentários das
 colunas), nunca os dados, numa única consulta na primeira vez; depois a busca é feita na
 memória. O filtro do catálogo e o `Ctrl+G` não consultam o banco.
+
+## Exportação
+
+`Ctrl+E` abre o menu (setas e Enter, ou o número da opção):
+
+1. CSV para Excel em português: `;` entre campos, vírgula decimal e BOM UTF-8;
+2. CSV padrão: `,` entre campos e ponto decimal;
+3. JSON: uma lista de objetos `{"coluna": valor}` (colunas repetidas viram `id`, `id_2`…);
+4. linha atual em JSON (na ficha da linha, `Ctrl+E` exporta direto a linha mostrada);
+5. evidência em Markdown: consulta, banco (sem a senha), data e hora, número de linhas, tempo
+   e a tabela do resultado (até 50 linhas), pronta para colar num card ou PR.
+
+Exporta o resultado já carregado, sem executar a consulta de novo. `NULL` vira campo vazio
+no CSV, `null` no JSON e `NULL` no Markdown.
+
+Os arquivos vão para `~/querydeck-exports/` (ou para a pasta de `--export-dir`), com data e
+hora no nome, sem sobrescrever exportações anteriores e legíveis só pelo seu usuário. Com
+`sudo`, vão para a pasta do usuário que chamou o `sudo` e ficam no nome dele.
 
 ## Histórico
 

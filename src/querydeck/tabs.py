@@ -148,6 +148,8 @@ class QueryTab(TabPane):
 
     def show_error(self, message: str) -> None:
         self._render_generation += 1
+        # The previous result is no longer on screen: don't export or jump into it.
+        self.last_result = None
         self.table.display = False
         messages = self.messages
         messages.display = True

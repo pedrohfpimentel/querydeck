@@ -26,6 +26,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ask-password", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--allow-write", action="store_true", help="permite comandos que alteram o banco")
     parser.add_argument("--limit", type=int, default=None, help="máximo de linhas exibidas (padrão: sem limite)")
+    parser.add_argument(
+        "--export-dir", metavar="PASTA", help="pasta das exportações (padrão: ~/querydeck-exports)"
+    )
     return parser
 
 
@@ -60,7 +63,9 @@ def resolve_url(args: argparse.Namespace) -> str | None:
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(_translate_mysql_password_flags(sys.argv[1:] if argv is None else argv))
-    QueryDeckApp(resolve_url(args), allow_write=args.allow_write, row_limit=args.limit).run()
+    QueryDeckApp(
+        resolve_url(args), allow_write=args.allow_write, row_limit=args.limit, export_dir=args.export_dir
+    ).run()
 
 
 if __name__ == "__main__":

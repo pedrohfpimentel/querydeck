@@ -3,6 +3,7 @@ from __future__ import annotations
 import getpass
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -62,6 +63,10 @@ class QueryResult:
     truncated: bool = False
     affected: int | None = None
     """Rows changed by a command that returns no result set (UPDATE, DELETE…)."""
+    sql: str = ""
+    database: str = ""
+    """Where it ran, without the password (e.g. root@localhost/loja)."""
+    executed_at: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -141,6 +146,8 @@ class Database:
             connection.execute(text("SELECT 1"))
 
     def execute(self, sql: str) -> QueryResult:
+        # Kept with the result for exports and evidence.
+        context = {"sql": sql, "database": self.short_label, "executed_at": datetime.now().replace(microsecond=0)}
         started = perf_counter()
         with self.engine.connect() as connection:
             # Send the SQL to the driver exactly as typed. text() would read
@@ -151,7 +158,7 @@ class Database:
             if not cursor.returns_rows:
                 affected = cursor.rowcount if cursor.rowcount >= 0 else None
                 self._finish(connection)
-                return QueryResult([], [], (perf_counter() - started) * 1000, affected=affected)
+                return QueryResult([], [], (perf_counter() - started) * 1000, affected=affected, **context)
             columns = list(cursor.keys())
             if self.row_limit is None:
                 fetched = cursor.fetchall()
@@ -163,7 +170,7 @@ class Database:
         truncated = self.row_limit is not None and len(rows) > self.row_limit
         if truncated:
             rows = rows[: self.row_limit]
-        return QueryResult(columns, rows, (perf_counter() - started) * 1000, truncated)
+        return QueryResult(columns, rows, (perf_counter() - started) * 1000, truncated, **context)
 
     def _finish(self, connection: Connection) -> None:
         # SQLAlchemy 2 rolls back whatever is not committed when the connection
