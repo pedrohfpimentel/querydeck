@@ -32,6 +32,15 @@ def column_label(column: ColumnInfo) -> Text:
     return label
 
 
+class CatalogFilter(Input):
+    """Filter box above the catalog: typing narrows the tables, Esc clears it."""
+
+    BINDINGS = [Binding("escape", "clear", "Limpar filtro", show=False)]
+
+    def action_clear(self) -> None:
+        self.value = ""
+
+
 class CatalogTree(Tree):
     """Catalog where a click expands a table and Enter/double click opens its columns."""
 

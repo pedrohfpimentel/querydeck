@@ -9,8 +9,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Header, Input, Label, Static, TabbedContent, Tree
 from textual.widgets.tree import TreeNode
 
-from querydeck.catalog import CatalogTree, TableDetailScreen, TableRef, column_label
-from querydeck.database import ColumnInfo, Database, QueryResult
+from querydeck.catalog import CatalogFilter, CatalogTree, TableDetailScreen, TableRef, column_label
+from querydeck.database import ColumnHit, ColumnInfo, Database, QueryResult
+from querydeck.finder import ColumnJumpScreen, ColumnSearchScreen
 from querydeck.history import HistoryEntry, HistoryScreen, QueryHistory
 from querydeck.security import validate_read_only
 from querydeck.tabs import QueryTab
@@ -57,7 +58,8 @@ class QueryDeckApp(App[None]):
     Screen { layout: vertical; }
     #workspace { height: 1fr; }
     #catalog-panel { width: 34; min-width: 20; border-right: solid $primary-darken-2; }
-    #catalog-title { height: 3; padding: 1; color: $text-muted; }
+    #catalog-title { height: 1; margin-top: 1; padding: 0 1; color: $text-muted; }
+    #catalog-filter { margin: 0 1; }
     #catalog { height: 1fr; padding: 0 1; }
     #main { width: 1fr; }
     #tabs { height: 1fr; }
@@ -81,6 +83,9 @@ class QueryDeckApp(App[None]):
         Binding("ctrl+w", "close_tab", "Fechar aba", priority=True),
         Binding("alt+right", "switch_tab(1)", "Próxima aba", show=False, priority=True),
         Binding("alt+left", "switch_tab(-1)", "Aba anterior", show=False, priority=True),
+        # Priority: inside the editor Ctrl+F would delete the next word.
+        Binding("ctrl+f", "search_columns", "Buscar coluna", priority=True),
+        Binding("ctrl+g", "jump_column", "Ir p/ coluna", priority=True),
         ("ctrl+r", "show_history", "Histórico"),
         ("ctrl+l", "focus_editor", "Editor"),
         ("ctrl+b", "toggle_catalog", "Catálogo"),
@@ -103,12 +108,19 @@ class QueryDeckApp(App[None]):
         self.database: Database | None = None
         self.connection_status = "Desconectado"
         self._tab_counter = 1
+        # Tables of the connected database; the tree is rebuilt from it when filtering.
+        self._catalog: list[tuple[str, list[TableRef]]] = []
+        # Every column of the database, read on the first Ctrl+F and kept in memory.
+        self._column_index: list[ColumnHit] | None = None
+        # Column to put the catalog cursor on once its table's columns are loaded.
+        self._pending_column: tuple[TableRef, str] | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="workspace"):
             with Vertical(id="catalog-panel"):
                 yield Static("CATÁLOGO", id="catalog-title")
+                yield CatalogFilter(placeholder="Filtrar tabelas", id="catalog-filter")
                 yield CatalogTree("banco", id="catalog")
             with Vertical(id="main"):
                 with TabbedContent(id="tabs"):
@@ -203,6 +215,7 @@ class QueryDeckApp(App[None]):
         if self.database:
             self.database.dispose()
         self.database = candidate
+        self._column_index = None
         self.call_from_thread(self._populate_catalog, catalog)
         mode = "escrita liberada" if self.allow_write else "somente leitura"
         self.call_from_thread(self._set_connection_status, f"{candidate.safe_label}  •  {mode}")
@@ -278,34 +291,79 @@ class QueryDeckApp(App[None]):
     # --- catalog --------------------------------------------------------------
 
     def _populate_catalog(self, catalog: list[tuple[str, list[tuple[str, str]]]]) -> None:
-        tree = self.query_one("#catalog", Tree)
+        self._catalog = [
+            (schema, [TableRef(schema, name, kind) for name, kind in objects]) for schema, objects in catalog
+        ]
+        self._clear_catalog_filter()
+        self._render_catalog()
+
+    def _clear_catalog_filter(self) -> None:
+        search = self.query_one("#catalog-filter", CatalogFilter)
+        # Without the Changed message, so the tree is not rebuilt a second time later.
+        with search.prevent(CatalogFilter.Changed):
+            search.value = ""
+
+    def _render_catalog(self) -> None:
+        """Rebuild the tree with the tables matching the filter (no database access)."""
+        term = self.query_one("#catalog-filter", CatalogFilter).value.strip().casefold()
+        tree = self.query_one("#catalog", CatalogTree)
         tree.clear()
         tree.root.set_label("banco")
-        for schema, objects in catalog:
+        total = shown = 0
+        for schema, tables in self._catalog:
+            matching = [table for table in tables if term in table.name.casefold()]
+            total += len(tables)
+            shown += len(matching)
+            if not matching:
+                continue
             schema_node = tree.root.add(schema, expand=True)
-            for name, kind in objects:
-                icon = "◇" if kind == "view" else "▦"
-                schema_node.add(f"{icon} {name}", data=TableRef(schema, name, kind), allow_expand=True)
+            for table in matching:
+                icon = "◇" if table.kind == "view" else "▦"
+                node = schema_node.add(f"{icon} {table.name}", data=table, allow_expand=True)
+                # Columns already read are kept, so filtering never reads them again.
+                for column in table.columns or []:
+                    node.add_leaf(column_label(column), data=column)
         tree.root.expand()
+        title = f"CATÁLOGO  •  {shown} de {total}" if term else "CATÁLOGO"
+        self.query_one("#catalog-title", Static).update(title)
+
+    def _find_table_node(self, table: TableRef) -> TreeNode | None:
+        for schema_node in self.query_one("#catalog", CatalogTree).root.children:
+            for node in schema_node.children:
+                if node.data is table:
+                    return node
+        return None
+
+    @on(CatalogFilter.Changed, "#catalog-filter")
+    def _catalog_filter_changed(self) -> None:
+        self._render_catalog()
+
+    @on(CatalogFilter.Submitted, "#catalog-filter")
+    def _catalog_filter_submitted(self) -> None:
+        # Enter in the filter goes to the first table found.
+        tree = self.query_one("#catalog", CatalogTree)
+        first = next((node for schema_node in tree.root.children for node in schema_node.children), None)
+        tree.focus()
+        if first is not None:
+            self.call_after_refresh(tree.move_cursor, first)
 
     @on(Tree.NodeExpanded, "#catalog")
     def _table_expanded(self, event: Tree.NodeExpanded) -> None:
         table = event.node.data
         if isinstance(table, TableRef) and table.columns is None and not event.node.children:
             event.node.add_leaf(Text("carregando…", style="dim italic"))
-            self._load_columns(event.node, open_detail=False)
+            self._load_columns(table, open_detail=False)
 
     @on(CatalogTree.TableOpened)
     def _table_opened(self, event: CatalogTree.TableOpened) -> None:
         table = event.node.data
         if table.columns is None:
-            self._load_columns(event.node, open_detail=True)
+            self._load_columns(table, open_detail=True)
         else:
             self.push_screen(TableDetailScreen(table))
 
     @work(thread=True, group="columns")
-    def _load_columns(self, node: TreeNode, open_detail: bool) -> None:
-        table: TableRef = node.data
+    def _load_columns(self, table: TableRef, open_detail: bool) -> None:
         if self.database is None:
             return
         try:
@@ -315,16 +373,115 @@ class QueryDeckApp(App[None]):
                 self.notify, f"Não foi possível ler as colunas de {table.name}: {error}", severity="error"
             )
             return
-        self.call_from_thread(self._show_columns, node, columns, open_detail)
+        self.call_from_thread(self._show_columns, table, columns, open_detail)
 
-    def _show_columns(self, node: TreeNode, columns: list[ColumnInfo], open_detail: bool) -> None:
-        table: TableRef = node.data
+    def _show_columns(self, table: TableRef, columns: list[ColumnInfo], open_detail: bool) -> None:
         table.columns = columns
-        node.remove_children()
-        for column in columns:
-            node.add_leaf(column_label(column), data=column)
+        # Look the node up again: the filter may have rebuilt the tree meanwhile.
+        node = self._find_table_node(table)
+        if node is not None:
+            node.remove_children()
+            for column in columns:
+                node.add_leaf(column_label(column), data=column)
+            self.call_after_refresh(self._focus_pending_column)
         if open_detail:
             self.push_screen(TableDetailScreen(table))
+
+    # --- column search (Ctrl+F) -------------------------------------------------
+
+    def action_search_columns(self) -> None:
+        if self._tabs_blocked():
+            return
+        if not self.database:
+            self.notify("Conecte a um banco antes de buscar colunas.", severity="warning")
+            return
+        screen = ColumnSearchScreen(self._column_index)
+        self.push_screen(screen, self._column_chosen)
+        if self._column_index is None:
+            self._load_column_index(screen)
+
+    @work(thread=True, exclusive=True, group="column-index")
+    def _load_column_index(self, screen: ColumnSearchScreen) -> None:
+        database = self.database
+        if database is None:
+            return
+        try:
+            hits = database.column_index([schema for schema, _ in self._catalog])
+        except Exception as error:
+            self.call_from_thread(screen.show_error, f"Não foi possível ler as colunas do banco: {error}")
+            return
+        if database is self.database:
+            self._column_index = hits
+        self.call_from_thread(screen.set_items, hits)
+
+    def _column_chosen(self, hit: ColumnHit | None) -> None:
+        """Show the chosen column in the catalog: its table expanded, cursor on it."""
+        if hit is None:
+            return
+        table = next(
+            (
+                table
+                for schema, tables in self._catalog
+                if schema == hit.schema
+                for table in tables
+                if table.name == hit.table
+            ),
+            None,
+        )
+        if table is None:
+            self.notify(f"A tabela {hit.table} não está no catálogo.", severity="warning")
+            return
+        self.query_one("#catalog-panel").display = True
+        self._clear_catalog_filter()
+        self._render_catalog()
+        node = self._find_table_node(table)
+        if node is None:
+            return
+        tree = self.query_one("#catalog", CatalogTree)
+        tree.focus()
+        self._pending_column = (table, hit.column)
+        node.expand()  # reads the columns the first time (see _table_expanded)
+        self.call_after_refresh(tree.move_cursor, node)
+        self.call_after_refresh(self._focus_pending_column)
+
+    def _focus_pending_column(self) -> None:
+        if self._pending_column is None:
+            return
+        table, column = self._pending_column
+        node = self._find_table_node(table)
+        if node is None:
+            return
+        leaf = next(
+            (child for child in node.children if isinstance(child.data, ColumnInfo) and child.data.name == column),
+            None,
+        )
+        if leaf is None:
+            return  # columns still loading; _show_columns calls again
+        self._pending_column = None
+        self.query_one("#catalog", CatalogTree).move_cursor(leaf)
+
+    # --- jump to a result column (Ctrl+G) ---------------------------------------
+
+    def action_jump_column(self) -> None:
+        if self._tabs_blocked():
+            return
+        tab = self.active_tab
+        result = tab.last_result
+        if result is None or not result.columns or not tab.table.display:
+            self.notify("Execute uma consulta com resultado antes.", severity="warning")
+            return
+        self.push_screen(
+            ColumnJumpScreen(list(enumerate(result.columns))),
+            lambda choice: self._jump_chosen(tab, choice),
+        )
+
+    def _jump_chosen(self, tab: QueryTab, choice: tuple[int, str] | None) -> None:
+        if choice is None:
+            return
+        index, name = choice
+        tab.table.focus()
+        tab.table.scroll_to_column(index)
+        self.notify(f"Coluna {name}", timeout=2)
 
     # --- misc -----------------------------------------------------------------
 
@@ -332,8 +489,17 @@ class QueryDeckApp(App[None]):
         self.active_tab.editor.focus()
 
     def action_toggle_catalog(self) -> None:
+        """Show the catalog and focus its filter; pressed inside the catalog, hide it."""
         panel = self.query_one("#catalog-panel")
-        panel.display = not panel.display
+        search = self.query_one("#catalog-filter", CatalogFilter)
+        if not panel.display:
+            panel.display = True
+            search.focus()
+        elif self.focused is not None and panel in self.focused.ancestors_with_self:
+            panel.display = False
+            self.active_tab.editor.focus()
+        else:
+            search.focus()
 
     def on_unmount(self) -> None:
         if self.database:

@@ -47,6 +47,10 @@ Use `--allow-write` somente quando quiser liberar comandos de alteração.
 | `↑`/`↓` na ficha | linha anterior/próxima |
 | digitar na ficha | filtrar campos pelo nome (ex.: `tel`) |
 | `Esc` na ficha | limpar o filtro; de novo, fechar |
+| `Ctrl+F` | buscar uma coluna no banco inteiro por nome, `tabela.coluna` ou comentário (ex.: `venc`); Enter mostra a coluna no catálogo |
+| `Ctrl+G` | ir para uma coluna do resultado atual, pelo nome |
+| `Ctrl+B` | mostrar o catálogo e ir para o filtro de tabelas; dentro do catálogo, ocultá-lo |
+| digitar no filtro do catálogo | mostrar só as tabelas com esse trecho no nome (`Esc` limpa, `Enter` vai para a primeira) |
 | clique ou `Espaço` numa tabela do catálogo | expandir/recolher as colunas |
 | `Enter` ou duplo clique numa tabela do catálogo | abrir a janela de colunas (tipo, nulo, chave, padrão, referência, comentário) |
 | `Ctrl+T` | nova aba de consulta (cada aba tem seu editor e seu resultado) |
@@ -54,8 +58,11 @@ Use `--allow-write` somente quando quiser liberar comandos de alteração.
 | `Alt+←` / `Alt+→` | aba anterior / próxima (ou clique no nome da aba) |
 | `Ctrl+R` | histórico de consultas (Enter ou duplo clique leva a consulta para o editor) |
 | `Ctrl+L` | focar no editor |
-| `Ctrl+B` | mostrar/ocultar catálogo |
 | `Ctrl+Q` | sair |
+
+A busca de colunas (`Ctrl+F`) lê só a estrutura do banco (nomes, tipos e comentários das
+colunas), nunca os dados, numa única consulta na primeira vez; depois a busca é feita na
+memória. O filtro do catálogo e o `Ctrl+G` não consultam o banco.
 
 ## Histórico
 

@@ -7,8 +7,9 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import bindparam, create_engine, inspect, text
 from sqlalchemy.engine import Connection, Engine, URL, make_url
+from sqlalchemy.engine.reflection import ObjectKind
 
 
 MYSQL_SOCKETS = (
@@ -88,6 +89,17 @@ class ColumnInfo:
         elif self.indexed and not self.primary_key:
             markers.append("IDX")
         return " ".join(markers)
+
+
+@dataclass(slots=True)
+class ColumnHit:
+    """One column of the database, as listed by the column search."""
+
+    schema: str | None
+    table: str
+    column: str
+    type: str
+    comment: str | None = None
 
 
 class Database:
@@ -225,6 +237,41 @@ class Database:
                 )
             )
         return columns
+
+    def column_index(self, schemas: list[str]) -> list[ColumnHit]:
+        """Every column of the given schemas, read once from the metadata.
+
+        Only the structure is read (names, types, comments), never table data,
+        so the cost depends on how many columns exist, not on how many rows.
+        """
+        if not schemas:
+            return []
+        if self.url.get_backend_name() in {"mysql", "mariadb"}:
+            # One query instead of one SHOW CREATE TABLE per table.
+            query = text(
+                "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, COLUMN_COMMENT"
+                " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA IN :schemas"
+                " ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"
+            ).bindparams(bindparam("schemas", expanding=True))
+            with self.engine.connect() as connection:
+                rows = connection.execute(query, {"schemas": schemas}).all()
+            return [
+                ColumnHit(str(schema), str(table), str(column), str(type_name), str(comment) if comment else None)
+                for schema, table, column, type_name, comment in rows
+            ]
+
+        inspector = inspect(self.engine)
+        hits: list[ColumnHit] = []
+        for schema in schemas:
+            columns_by_table = inspector.get_multi_columns(schema=schema, kind=ObjectKind.ANY)
+            for (_, table), columns in sorted(columns_by_table.items(), key=lambda item: item[0][1]):
+                for column in columns:
+                    try:
+                        type_name = str(column["type"])
+                    except Exception:
+                        type_name = type(column["type"]).__name__
+                    hits.append(ColumnHit(schema, table, column["name"], type_name, column.get("comment")))
+        return hits
 
     def dispose(self) -> None:
         self.engine.dispose()

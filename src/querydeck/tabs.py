@@ -39,6 +39,15 @@ class ResultTable(DataTable):
         if self.row_count:
             self.post_message(self.RowOpened(self.cursor_row))
 
+    def scroll_to_column(self, index: int) -> None:
+        """Scroll sideways so the column becomes the first one visible.
+
+        The row cursor never scrolls sideways by itself, so the offset is the
+        sum of the widths of the columns to the left.
+        """
+        x = sum(column.get_render_width(self) for column in self.ordered_columns[:index])
+        self.scroll_to(x=x, animate=False)
+
     def on_click(self, event: events.Click) -> None:
         # The first click of a double click already moved the cursor to the row;
         # wait for DataTable's own click handling before reading it.

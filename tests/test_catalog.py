@@ -1,5 +1,3 @@
-import sqlite3
-
 import pytest
 from textual.widgets import Input
 
@@ -7,26 +5,7 @@ from querydeck.app import QueryDeckApp
 from querydeck.catalog import CatalogTree, TableDetailScreen, TableRef
 from querydeck.database import Database
 
-
-@pytest.fixture
-def sample_db(tmp_path) -> str:
-    path = tmp_path / "amostra.db"
-    connection = sqlite3.connect(path)
-    connection.executescript(
-        """
-        CREATE TABLE empresa (id INTEGER PRIMARY KEY, nome TEXT NOT NULL);
-        CREATE TABLE cliente (
-            id INTEGER PRIMARY KEY,
-            nome TEXT NOT NULL,
-            telefone TEXT,
-            ativo INTEGER DEFAULT 1,
-            empresa_id INTEGER REFERENCES empresa(id)
-        );
-        CREATE UNIQUE INDEX cliente_telefone ON cliente (telefone);
-        """
-    )
-    connection.close()
-    return f"sqlite:///{path}"
+# The sample_db fixture lives in conftest.py.
 
 
 def test_describe_table(sample_db) -> None:
