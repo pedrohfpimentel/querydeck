@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from sqlalchemy import bindparam, create_engine, inspect, text
+from sqlalchemy import bindparam, create_engine, event, inspect, text
 from sqlalchemy.engine import Connection, Engine, URL, make_url
 from sqlalchemy.engine.reflection import ObjectKind
 
@@ -20,6 +20,14 @@ MYSQL_SOCKETS = (
     "/tmp/mysql.sock",
 )
 MY_CNF = Path("~/.my.cnf").expanduser()
+
+SERVER_READ_ONLY = {
+    "mysql": "SET SESSION TRANSACTION READ ONLY",
+    "mariadb": "SET SESSION TRANSACTION READ ONLY",
+    "postgresql": "SET SESSION default_transaction_read_only = on",
+    "sqlite": "PRAGMA query_only = ON",
+}
+"""Per-connection command that makes the server refuse data changes."""
 
 
 def mysql_url(
@@ -119,6 +127,29 @@ class Database:
         if self.url.drivername == "sqlite":
             engine_options["connect_args"] = {"check_same_thread": False}
         self.engine: Engine = create_engine(self.url, **engine_options)
+        # True while every connection got the server's read-only mode; False if
+        # the server refused it (the filter and the rollback still protect).
+        self.server_read_only = False
+        if not allow_write:
+            self.server_read_only = True
+            event.listen(self.engine, "connect", self._make_session_read_only)
+
+    def _make_session_read_only(self, dbapi_connection: Any, _record: Any) -> None:
+        """Ask the server itself to refuse changes, on every new connection."""
+        statement = SERVER_READ_ONLY.get(self.url.get_backend_name())
+        if statement is None:
+            self.server_read_only = False
+            return
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(statement)
+            # Committed so PostgreSQL keeps the setting: a rolled back SET is undone.
+            dbapi_connection.commit()
+        except Exception:
+            dbapi_connection.rollback()
+            self.server_read_only = False
+        finally:
+            cursor.close()
 
     @staticmethod
     def _normalise_url(connection_url: str) -> URL:

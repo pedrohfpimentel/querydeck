@@ -92,11 +92,25 @@ o histórico fica na pasta do root (`/root/.local/share/querydeck/`).
 
 ## Segurança
 
-- `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `PRAGMA` e consultas similares
-  são aceitas no modo padrão.
-- `INSERT`, `UPDATE`, `DELETE`, DDL e comandos administrativos são bloqueados.
-- No modo padrão nada é gravado: toda transação é desfeita ao terminar, mesmo que um
-  comando passe pelo filtro acima.
+No modo padrão (somente leitura) há três barreiras:
+
+1. **Filtro do QueryDeck**, que lê a consulta inteira (ignorando textos entre aspas e
+   comentários):
+   - aceita `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `PRAGMA` de leitura e
+     consultas similares, uma por vez;
+   - bloqueia `INSERT`/`UPDATE`/`DELETE`/`MERGE` em qualquer ponto (inclusive dentro de
+     `WITH` ou de `EXPLAIN ANALYZE`), `SELECT … INTO` (tabela, `OUTFILE`, variável),
+     travas de linha (`FOR UPDATE`, `FOR SHARE`, `LOCK IN SHARE MODE`), funções de efeito
+     imediato (`pg_terminate_backend`, `set_config`, `nextval`…) e `PRAGMA` que altera o
+     banco.
+2. **Somente leitura no próprio servidor**, ativado em cada conexão
+   (`SET SESSION TRANSACTION READ ONLY` no MySQL/MariaDB,
+   `default_transaction_read_only` no PostgreSQL, `PRAGMA query_only` no SQLite). Se o
+   servidor não aceitar, a barra de status mostra "sem proteção do servidor".
+3. **Nada recebe `COMMIT`**: toda transação é desfeita ao terminar.
+
+O modo somente leitura do servidor impede alterações de dados, mas não funções de efeito
+imediato; por isso o filtro continua sendo a primeira barreira.
 - Com `--allow-write`, cada comando é gravado (`COMMIT`) assim que termina, e a tela
   mostra quantas linhas foram afetadas. Não há como desfazer depois.
 - Senhas nunca aparecem na barra de status.

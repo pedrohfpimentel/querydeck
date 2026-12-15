@@ -223,7 +223,13 @@ class QueryDeckApp(App[None]):
         self.database = candidate
         self._column_index = None
         self.call_from_thread(self._populate_catalog, catalog)
-        mode = "escrita liberada" if self.allow_write else "somente leitura"
+        if self.allow_write:
+            mode = "escrita liberada"
+        elif candidate.server_read_only:
+            mode = "somente leitura"
+        else:
+            # The server refused its read-only mode: only the filter and the rollback protect.
+            mode = "somente leitura (sem proteção do servidor)"
         self.call_from_thread(self._set_connection_status, f"{candidate.safe_label}  •  {mode}")
 
     # --- queries --------------------------------------------------------------

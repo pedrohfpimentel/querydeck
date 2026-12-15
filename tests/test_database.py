@@ -1,3 +1,7 @@
+import pytest
+from sqlalchemy.exc import OperationalError
+
+from querydeck import database as database_module
 from querydeck.database import Database
 
 
@@ -9,28 +13,52 @@ def test_sqlite_query() -> None:
     database.dispose()
 
 
-def _count_after_insert(url: str, *, allow_write: bool) -> tuple[int | None, int]:
+def _create_table(url: str) -> None:
     database = Database(url, allow_write=True)
     database.execute("CREATE TABLE t (x INTEGER)")
     database.dispose()
 
-    database = Database(url, allow_write=allow_write)
-    result = database.execute("INSERT INTO t VALUES (1), (2)")
+
+def _count(url: str) -> int:
+    database = Database(url)
     count = database.execute("SELECT count(*) FROM t").rows[0][0]
     database.dispose()
-    return result.affected, count
+    return count
 
 
 def test_allow_write_commits(tmp_path) -> None:
-    affected, count = _count_after_insert(f"sqlite:///{tmp_path / 'w.db'}", allow_write=True)
-    assert affected == 2
-    assert count == 2
+    url = f"sqlite:///{tmp_path / 'w.db'}"
+    _create_table(url)
+    database = Database(url, allow_write=True)
+    assert not database.server_read_only
+    result = database.execute("INSERT INTO t VALUES (1), (2)")
+    database.dispose()
+    assert result.affected == 2
+    assert _count(url) == 2
 
 
-def test_read_only_mode_never_commits(tmp_path) -> None:
-    # Second barrier: even a command that slips past validate_read_only is rolled back.
-    _, count = _count_after_insert(f"sqlite:///{tmp_path / 'r.db'}", allow_write=False)
-    assert count == 0
+def test_server_refuses_writes_in_read_only_mode(tmp_path) -> None:
+    # Barrier in the server itself: even a command that slips past the filter fails.
+    url = f"sqlite:///{tmp_path / 'r.db'}"
+    _create_table(url)
+    database = Database(url)
+    with pytest.raises(OperationalError):
+        database.execute("INSERT INTO t VALUES (1), (2)")
+    assert database.server_read_only
+    database.dispose()
+    assert _count(url) == 0
+
+
+def test_rollback_still_protects_when_the_server_has_no_read_only_mode(tmp_path, monkeypatch) -> None:
+    # A server without a read-only mode: the last barrier is the rollback.
+    url = f"sqlite:///{tmp_path / 'n.db'}"
+    _create_table(url)
+    monkeypatch.setattr(database_module, "SERVER_READ_ONLY", {})
+    database = Database(url)
+    database.execute("INSERT INTO t VALUES (1), (2)")
+    assert not database.server_read_only
+    database.dispose()
+    assert _count(url) == 0
 
 
 def test_no_row_limit_by_default() -> None:
