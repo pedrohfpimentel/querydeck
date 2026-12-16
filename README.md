@@ -61,8 +61,16 @@ python scripts/banco_exemplo.py               # cria exemplo.db na pasta atual
 querydeck sqlite:///exemplo.db
 ```
 
-Use `--clientes N` para mudar o tamanho e `--substituir` para recriar. O script usa só a
-biblioteca padrão do Python, e os arquivos `.db` ficam fora do Git.
+Use `--clientes N` para mudar o tamanho e `--substituir` para recriar. Para SQLite o script
+usa só a biblioteca padrão do Python, e os arquivos `.db` ficam fora do Git.
+
+O mesmo banco pode ser criado num MySQL/MariaDB de testes (com comentários nas colunas e
+chaves estrangeiras declaradas em parte das tabelas):
+
+```bash
+python scripts/banco_exemplo.py --mysql --porta 3307 --usuario root   # -p para pedir a senha
+querydeck -u root -h localhost -P 3307 loja
+```
 
 ## Atalhos
 

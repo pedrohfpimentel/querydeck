@@ -1,12 +1,17 @@
-"""Gera um banco SQLite de exemplo, com dados fictícios, para testar o QueryDeck.
+"""Gera um banco de exemplo, com dados fictícios, para testar o QueryDeck.
 
-Uso:
+SQLite (só a biblioteca padrão do Python):
     python scripts/banco_exemplo.py                          # cria exemplo.db na pasta atual
     python scripts/banco_exemplo.py teste.db --clientes 5000
     python scripts/banco_exemplo.py exemplo.db --substituir  # apaga e recria
-
-Depois:
     querydeck sqlite:///exemplo.db
+
+MySQL/MariaDB (usa o PyMySQL, já instalado com o QueryDeck):
+    python scripts/banco_exemplo.py --mysql --porta 3307 --usuario root
+    python scripts/banco_exemplo.py --mysql --usuario root -p --banco loja --substituir
+    querydeck -u root -h localhost -P 3307 loja
+
+    No MySQL as colunas têm comentários, para testar a busca por comentário.
 
 O banco imita um sistema de loja: clientes (tabela larga, com 34 colunas),
 categorias, produtos, pedidos, itens, pagamentos parcelados, logs e uma view.
@@ -17,8 +22,6 @@ e relações sem chave estrangeira declarada (como em bancos legados).
 Os dados são inventados e sempre os mesmos (semente fixa). Os CPFs têm dígitos
 verificadores propositalmente inválidos e os e-mails usam o domínio reservado
 example.com, para nada coincidir com pessoas reais.
-
-Usa só a biblioteca padrão do Python.
 """
 
 from __future__ import annotations
@@ -167,6 +170,151 @@ SELECT
 FROM pedidos p
 JOIN clientes c ON c.id = p.cliente_id;
 """
+
+MYSQL_SCHEMA = [
+    """
+    CREATE TABLE clientes (
+        id INT NOT NULL PRIMARY KEY,
+        nome VARCHAR(150) NOT NULL COMMENT 'Nome completo',
+        nome_social VARCHAR(150) NULL COMMENT 'Nome pelo qual a pessoa prefere ser chamada',
+        cpf VARCHAR(14) NOT NULL COMMENT 'CPF fictício (dígito verificador inválido de propósito)',
+        rg VARCHAR(20) NULL,
+        data_nascimento DATE NULL,
+        sexo CHAR(1) NULL COMMENT 'F, M ou O',
+        estado_civil VARCHAR(20) NULL,
+        profissao VARCHAR(60) NULL,
+        renda_mensal DECIMAL(12, 2) NULL COMMENT 'Renda declarada no cadastro',
+        email VARCHAR(150) NULL,
+        email_secundario VARCHAR(150) NULL,
+        telefone VARCHAR(20) NULL COMMENT 'Telefone fixo',
+        celular VARCHAR(20) NULL COMMENT 'Telefone celular principal',
+        whatsapp TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'O celular tem WhatsApp',
+        cep VARCHAR(9) NULL,
+        logradouro VARCHAR(150) NULL,
+        numero VARCHAR(10) NULL,
+        complemento VARCHAR(60) NULL,
+        bairro VARCHAR(80) NULL,
+        cidade VARCHAR(80) NULL,
+        uf CHAR(2) NULL,
+        limite_credito DECIMAL(12, 2) NOT NULL DEFAULT 0 COMMENT 'Limite para compras parceladas',
+        score INT NULL COMMENT 'Pontuação de crédito de 0 a 1000',
+        origem_cadastro VARCHAR(30) NULL COMMENT 'Canal em que o cliente se cadastrou',
+        aceita_marketing TINYINT(1) NOT NULL DEFAULT 0,
+        preferencias TEXT NULL COMMENT 'JSON com canal e horário de contato',
+        observacoes TEXT NULL COMMENT 'Anotações do atendimento',
+        ativo TINYINT(1) NOT NULL DEFAULT 1,
+        bloqueado_em DATETIME NULL,
+        motivo_bloqueio VARCHAR(60) NULL,
+        criado_em DATETIME NOT NULL,
+        atualizado_em DATETIME NULL,
+        excluido_em DATETIME NULL COMMENT 'Exclusão lógica: preenchido quando o cliente é removido',
+        UNIQUE KEY clientes_cpf (cpf),
+        KEY clientes_nome (nome),
+        KEY clientes_cidade_uf (cidade, uf)
+    ) COMMENT 'Cadastro de clientes da loja'
+    """,
+    """
+    CREATE TABLE categorias (
+        id INT NOT NULL PRIMARY KEY,
+        nome VARCHAR(60) NOT NULL,
+        categoria_pai_id INT NULL COMMENT 'Categoria acima desta (sem chave estrangeira declarada)',
+        UNIQUE KEY categorias_nome (nome)
+    )
+    """,
+    """
+    CREATE TABLE produtos (
+        id INT NOT NULL PRIMARY KEY,
+        sku VARCHAR(20) NOT NULL COMMENT 'Código do produto no estoque',
+        nome VARCHAR(120) NOT NULL,
+        descricao TEXT NULL,
+        categoria_id INT NULL,
+        preco DECIMAL(10, 2) NOT NULL COMMENT 'Preço de venda',
+        custo DECIMAL(10, 2) NULL COMMENT 'Custo de aquisição',
+        estoque INT NOT NULL DEFAULT 0,
+        peso_kg DECIMAL(8, 3) NULL,
+        ativo TINYINT(1) NOT NULL DEFAULT 1,
+        criado_em DATETIME NOT NULL,
+        UNIQUE KEY produtos_sku (sku),
+        CONSTRAINT produtos_categoria FOREIGN KEY (categoria_id) REFERENCES categorias (id)
+    )
+    """,
+    """
+    CREATE TABLE pedidos (
+        id INT NOT NULL PRIMARY KEY,
+        cliente_id INT NOT NULL COMMENT 'Cliente do pedido (sem chave estrangeira declarada)',
+        status VARCHAR(20) NOT NULL COMMENT 'aberto, pago, enviado, entregue, cancelado ou atrasado',
+        data_pedido DATETIME NOT NULL,
+        data_vencimento DATE NULL COMMENT 'Vencimento do boleto ou da primeira parcela',
+        data_pagamento DATETIME NULL,
+        valor_produtos DECIMAL(12, 2) NOT NULL,
+        desconto DECIMAL(12, 2) NOT NULL DEFAULT 0,
+        frete DECIMAL(12, 2) NOT NULL DEFAULT 0,
+        valor_total DECIMAL(12, 2) NOT NULL COMMENT 'Produtos - desconto + frete',
+        forma_pagamento VARCHAR(30) NULL,
+        parcelas INT NOT NULL DEFAULT 1,
+        cupom VARCHAR(20) NULL,
+        endereco_entrega VARCHAR(255) NULL,
+        observacao VARCHAR(255) NULL,
+        criado_em DATETIME NOT NULL,
+        atualizado_em DATETIME NULL,
+        KEY pedidos_cliente (cliente_id),
+        KEY pedidos_status_data (status, data_pedido)
+    )
+    """,
+    """
+    CREATE TABLE itens_pedido (
+        id INT NOT NULL PRIMARY KEY,
+        pedido_id INT NOT NULL,
+        produto_id INT NOT NULL,
+        quantidade INT NOT NULL,
+        preco_unitario DECIMAL(10, 2) NOT NULL,
+        desconto DECIMAL(10, 2) NOT NULL DEFAULT 0,
+        CONSTRAINT itens_pedido_pedido FOREIGN KEY (pedido_id) REFERENCES pedidos (id),
+        CONSTRAINT itens_pedido_produto FOREIGN KEY (produto_id) REFERENCES produtos (id)
+    )
+    """,
+    """
+    CREATE TABLE pagamentos (
+        id INT NOT NULL PRIMARY KEY,
+        pedido_id INT NOT NULL,
+        parcela INT NOT NULL,
+        valor DECIMAL(12, 2) NOT NULL,
+        vencimento DATE NOT NULL COMMENT 'Vencimento da parcela',
+        pago_em DATETIME NULL,
+        metodo VARCHAR(30) NOT NULL,
+        status VARCHAR(20) NOT NULL COMMENT 'pago, pendente, vencido ou cancelado',
+        resposta_gateway TEXT NULL COMMENT 'JSON devolvido pelo meio de pagamento',
+        KEY pagamentos_pedido (pedido_id),
+        KEY pagamentos_status_vencimento (status, vencimento)
+    )
+    """,
+    """
+    CREATE TABLE logs_sistema (
+        id INT NOT NULL PRIMARY KEY,
+        nivel VARCHAR(10) NOT NULL,
+        origem VARCHAR(30) NOT NULL,
+        mensagem TEXT NOT NULL,
+        contexto TEXT NULL COMMENT 'JSON com usuário, IP e duração',
+        criado_em DATETIME NOT NULL,
+        KEY logs_sistema_criado_em (criado_em)
+    )
+    """,
+    """
+    CREATE VIEW vw_pedidos_resumo AS
+    SELECT
+        p.id AS pedido_id,
+        c.id AS cliente_id,
+        c.nome AS cliente,
+        c.cidade,
+        c.uf,
+        p.status,
+        p.data_pedido,
+        p.valor_total,
+        (SELECT count(*) FROM itens_pedido i WHERE i.pedido_id = p.id) AS itens
+    FROM pedidos p
+    JOIN clientes c ON c.id = p.cliente_id
+    """,
+]
 
 FIRST_NAMES = [
     "Ana", "Bruno", "Carla", "Daniel", "Eduarda", "Felipe", "Gabriela", "Henrique", "Isabela", "João",
@@ -476,18 +624,20 @@ def insert(connection: sqlite3.Connection, table: str, rows: list[tuple]) -> Non
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Gera um banco SQLite de exemplo para testar o QueryDeck.")
-    parser.add_argument("arquivo", nargs="?", default="exemplo.db", help="arquivo a criar (padrão: exemplo.db)")
+    parser = argparse.ArgumentParser(
+        description="Gera um banco de exemplo (SQLite ou MySQL/MariaDB) para testar o QueryDeck."
+    )
+    parser.add_argument("arquivo", nargs="?", default="exemplo.db", help="arquivo SQLite a criar (padrão: exemplo.db)")
     parser.add_argument("--clientes", type=int, default=2000, help="quantidade de clientes (padrão: 2000)")
-    parser.add_argument("--substituir", action="store_true", help="apaga o arquivo se ele já existir")
+    parser.add_argument("--substituir", action="store_true", help="apaga o arquivo (ou o banco MySQL) se já existir")
+    mysql = parser.add_argument_group("MySQL/MariaDB (em vez de SQLite)")
+    mysql.add_argument("--mysql", action="store_true", help="cria o banco num servidor MySQL/MariaDB")
+    mysql.add_argument("--host", default="127.0.0.1", help="servidor (padrão: 127.0.0.1)")
+    mysql.add_argument("--porta", type=int, default=3306, help="porta (padrão: 3306)")
+    mysql.add_argument("--usuario", default="root", help="usuário (padrão: root)")
+    mysql.add_argument("-p", "--senha", action="store_true", help="pergunta a senha (sem -p: sem senha)")
+    mysql.add_argument("--banco", default="loja", help="nome do banco a criar (padrão: loja)")
     args = parser.parse_args(argv)
-
-    path = Path(args.arquivo)
-    if path.exists():
-        if not args.substituir:
-            print(f"{path} já existe. Use --substituir para recriá-lo.", file=sys.stderr)
-            return 1
-        path.unlink()
 
     rng = random.Random(SEED)
     customers = make_customers(rng, args.clientes)
@@ -495,19 +645,33 @@ def main(argv: list[str] | None = None) -> int:
     products = make_products(rng)
     orders, items, payments = make_orders(rng, customers, products)
     logs = make_logs(rng, max(1000, args.clientes))
+    # Order matters for the foreign keys: parents first.
+    tables = [
+        ("clientes", customers),
+        ("categorias", categories),
+        ("produtos", products),
+        ("pedidos", orders),
+        ("itens_pedido", items),
+        ("pagamentos", payments),
+        ("logs_sistema", logs),
+    ]
+    if args.mysql:
+        return write_mysql(args, tables)
+    return write_sqlite(args, tables)
+
+
+def write_sqlite(args: argparse.Namespace, tables: list[tuple[str, list[tuple]]]) -> int:
+    path = Path(args.arquivo)
+    if path.exists():
+        if not args.substituir:
+            print(f"{path} já existe. Use --substituir para recriá-lo.", file=sys.stderr)
+            return 1
+        path.unlink()
 
     connection = sqlite3.connect(path)
     try:
         connection.executescript(SCHEMA)
-        for table, rows in [
-            ("clientes", customers),
-            ("categorias", categories),
-            ("produtos", products),
-            ("pedidos", orders),
-            ("itens_pedido", items),
-            ("pagamentos", payments),
-            ("logs_sistema", logs),
-        ]:
+        for table, rows in tables:
             insert(connection, table, rows)
             print(f"{table:<14} {len(rows):>7} linhas")
         connection.commit()
@@ -516,6 +680,49 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"\nBanco criado: {path.resolve()}")
     print(f"Abra com: querydeck sqlite:///{path.resolve().as_posix()}")
+    return 0
+
+
+def write_mysql(args: argparse.Namespace, tables: list[tuple[str, list[tuple]]]) -> int:
+    try:
+        import pymysql
+    except ImportError:
+        print("O PyMySQL não está instalado: pip install pymysql", file=sys.stderr)
+        return 1
+    import getpass
+
+    if not args.banco.replace("_", "").isalnum():
+        print("Use só letras, números e _ no nome do banco.", file=sys.stderr)
+        return 1
+    password = getpass.getpass("Senha: ") if args.senha else ""
+    connection = pymysql.connect(
+        host=args.host, port=args.porta, user=args.usuario, password=password, charset="utf8mb4"
+    )
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SHOW DATABASES LIKE %s", (args.banco,))
+            if cursor.fetchone():
+                if not args.substituir:
+                    print(f"O banco {args.banco} já existe. Use --substituir para recriá-lo.", file=sys.stderr)
+                    return 1
+                cursor.execute(f"DROP DATABASE `{args.banco}`")
+            cursor.execute(f"CREATE DATABASE `{args.banco}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+            cursor.execute(f"USE `{args.banco}`")
+            for statement in MYSQL_SCHEMA:
+                cursor.execute(statement)
+            for table, rows in tables:
+                if rows:
+                    marks = ", ".join(["%s"] * len(rows[0]))
+                    for start in range(0, len(rows), 2000):
+                        cursor.executemany(f"INSERT INTO {table} VALUES ({marks})", rows[start : start + 2000])
+                print(f"{table:<14} {len(rows):>7} linhas")
+        connection.commit()
+    finally:
+        connection.close()
+
+    port = "" if args.porta == 3306 else f" -P {args.porta}"
+    print(f"\nBanco criado: {args.banco} em {args.host}:{args.porta}")
+    print(f"Abra com: querydeck -u {args.usuario}{' -p' if args.senha else ''} -h {args.host}{port} {args.banco}")
     return 0
 
 
