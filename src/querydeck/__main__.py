@@ -1,4 +1,5 @@
+import sys
+
 from querydeck.cli import main
 
-main()
-
+sys.exit(main())

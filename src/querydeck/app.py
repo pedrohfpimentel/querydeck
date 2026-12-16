@@ -6,7 +6,7 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Footer, Header, Input, Label, Static, TabbedContent, Tree
+from textual.widgets import Footer, Header, Static, TabbedContent, Tree
 from textual.widgets.tree import TreeNode
 
 from querydeck.catalog import CatalogFilter, CatalogTree, TableDetailScreen, TableRef, column_label
@@ -20,41 +20,9 @@ from querydeck.security import validate_read_only
 from querydeck.tabs import QueryTab
 
 
-class ConnectionScreen(ModalScreen[str | None]):
-    CSS = """
-    ConnectionScreen { align: center middle; background: $background 70%; }
-    #dialog { width: 76; height: auto; padding: 1 2; border: round $accent; background: $surface; }
-    #dialog Label { margin-bottom: 1; }
-    #connection-url { margin-bottom: 1; }
-    #buttons { height: auto; align-horizontal: right; }
-    #buttons Button { margin-left: 1; }
-    """
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
-            yield Label("Conectar a um banco")
-            yield Input(placeholder="mysql://usuário:senha@servidor/banco", id="connection-url")
-            yield Static("SQLite, PostgreSQL e MySQL/MariaDB • somente leitura por padrão", classes="hint")
-            with Horizontal(id="buttons"):
-                yield Button("Cancelar", id="cancel")
-                yield Button("Conectar", id="connect", variant="primary")
-
-    @on(Button.Pressed, "#connect")
-    def connect(self) -> None:
-        value = self.query_one("#connection-url", Input).value.strip()
-        if value:
-            self.dismiss(value)
-
-    @on(Button.Pressed, "#cancel")
-    def cancel(self) -> None:
-        self.dismiss(None)
-
-    @on(Input.Submitted)
-    def submit(self) -> None:
-        self.connect()
-
-
 class QueryDeckApp(App[None]):
+    """The interface. The connection details are gathered before, in cli.py."""
+
     TITLE = "QueryDeck"
     SUB_TITLE = "SQL no terminal, sem sofrimento"
     CSS = """
@@ -74,7 +42,6 @@ class QueryDeckApp(App[None]):
     .result-table { height: 1fr; }
     .messages { height: 1fr; display: none; padding: 1 2; }
     #status { height: 1; padding: 0 1; background: $boost; color: $text-muted; }
-    .hint { color: $text-muted; }
     """
     # Textual's command palette (Ctrl+P) is in English and has little to offer
     # here; the "Ver comandos" window (F1/Ctrl+O) lists everything instead.
@@ -107,7 +74,7 @@ class QueryDeckApp(App[None]):
 
     def __init__(
         self,
-        url: str | None,
+        url: str,
         *,
         allow_write: bool = False,
         row_limit: int | None = None,
@@ -145,10 +112,7 @@ class QueryDeckApp(App[None]):
 
     def on_mount(self) -> None:
         self.active_tab.editor.focus()
-        if self.initial_url:
-            self.connect_database(self.initial_url)
-        else:
-            self.push_screen(ConnectionScreen(), self._connection_chosen)
+        self.connect_database(self.initial_url)
 
     # --- tabs -----------------------------------------------------------------
 
@@ -206,10 +170,6 @@ class QueryDeckApp(App[None]):
         self.refresh_status()
 
     # --- connection -----------------------------------------------------------
-
-    def _connection_chosen(self, url: str | None) -> None:
-        if url:
-            self.connect_database(url)
 
     @work(thread=True, exclusive=True, group="connection")
     def connect_database(self, url: str) -> None:

@@ -14,28 +14,40 @@ source .venv/bin/activate
 pip install -e '.[all]'
 ```
 
-Abra um banco SQLite:
+### Conectar
+
+Sem argumentos, o QueryDeck pergunta no terminal, antes de abrir a interface:
+
+```text
+$ querydeck
+Usuário: root
+Banco: loja
+Servidor [localhost]:          (Enter aceita localhost; aceita também servidor:porta)
+Senha:                         (não aparece enquanto digita; vazia = sem senha)
+Conectando a root@localhost/loja…
+```
+
+Usuário e banco são obrigatórios. Se algo já foi informado nos argumentos, ele pergunta só
+o que falta. MySQL/MariaDB também aceita os argumentos do cliente `mysql`:
+
+| Cliente `mysql` | QueryDeck |
+| --- | --- |
+| `mysql -u usuario -p banco` | `querydeck -u usuario -p banco` (pede só a senha) |
+| `mysql banco` | `querydeck banco` (usuário do sistema, sem senha, via socket local) |
+| `mysql -h servidor -P 3307 -u usuario -p banco` | `querydeck -h servidor -P 3307 -u usuario -p banco` |
+
+Outros bancos, por URL:
 
 ```bash
 querydeck sqlite:///caminho/para/banco.db
-```
-
-PostgreSQL:
-
-```bash
 querydeck 'postgresql+psycopg://usuario:senha@servidor:5432/banco'
 ```
 
-MySQL/MariaDB:
-
-```bash
-querydeck 'mysql+pymysql://usuario:senha@servidor:3306/banco'
-```
+A conexão é testada antes de abrir a interface: senha errada ou servidor fora do ar
+aparecem ali mesmo no terminal, como no `mysql`. `Ctrl+C` durante as perguntas cancela.
 
 Como o cliente `mysql`, o QueryDeck traz todas as linhas do resultado; elas aparecem na
 tabela em lotes, sem travar a tela. Use `--limit N` para limitar.
-
-Também é possível omitir a URL. Nesse caso o QueryDeck abre uma tela de conexão.
 Use `--allow-write` somente quando quiser liberar comandos de alteração.
 
 ### Banco de exemplo para testes
