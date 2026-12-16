@@ -162,6 +162,9 @@ class Database:
 
     @property
     def safe_label(self) -> str:
+        if self.url.get_backend_name() == "sqlite":
+            # render_as_string would show "E:" as "E%3A" in Windows paths.
+            return f"sqlite:///{self.url.database}" if self.url.database else "sqlite (memória)"
         return self.url.render_as_string(hide_password=True)
 
     @property

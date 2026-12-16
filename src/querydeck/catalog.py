@@ -44,7 +44,7 @@ class CatalogFilter(Input):
 class CatalogTree(Tree):
     """Catalog where a click expands a table and Enter/double click opens its columns."""
 
-    BINDINGS = [Binding("enter", "open_node", "Ver colunas")]
+    BINDINGS = [Binding("enter", "open_node", "Ver colunas", show=False)]
 
     class TableOpened(Message):
         def __init__(self, node: TreeNode) -> None:

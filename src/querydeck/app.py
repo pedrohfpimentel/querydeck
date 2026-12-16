@@ -13,6 +13,7 @@ from querydeck.catalog import CatalogFilter, CatalogTree, TableDetailScreen, Tab
 from querydeck.database import ColumnHit, ColumnInfo, Database, QueryResult
 from querydeck.export import TABLE_CHOICES, ExportScreen, export_directory, write_export
 from querydeck.finder import ColumnJumpScreen, ColumnSearchScreen
+from querydeck.help import HelpScreen
 from querydeck.history import HistoryEntry, HistoryScreen, QueryHistory
 from querydeck.row_detail import RowDetailScreen
 from querydeck.security import validate_read_only
@@ -75,25 +76,33 @@ class QueryDeckApp(App[None]):
     #status { height: 1; padding: 0 1; background: $boost; color: $text-muted; }
     .hint { color: $text-muted; }
     """
+    # Textual's command palette (Ctrl+P) is in English and has little to offer
+    # here; the "Ver comandos" window (F1/Ctrl+O) lists everything instead.
+    ENABLE_COMMAND_PALETTE = False
+
+    # The footer shows only Executar, Exportar, Ver comandos and Sair; the rest
+    # (show=False) is listed in the "Ver comandos" window (help.py).
     BINDINGS = [
         # Most terminals send Ctrl+Enter as a plain Enter, so F5/Ctrl+J are the
         # shortcuts that work everywhere (including over SSH).
         Binding("f5,ctrl+j,ctrl+enter", "run_query", "Executar", priority=True),
+        # Priority: in the editor Ctrl+E would go to the end of the line (End still does).
+        Binding("ctrl+e", "export", "Exportar", priority=True),
+        # GNOME Terminal takes F1 for its own help, hence Ctrl+O too.
+        Binding("f1,ctrl+o", "show_help", "Ver comandos", key_display="F1/^O", priority=True),
+        Binding("ctrl+q", "quit", "Sair"),
         # Priority so they also work inside the editor (where Ctrl+W would delete
         # a word). Ctrl+PageUp/PageDown are taken by GNOME Terminal's own tabs.
-        Binding("ctrl+t", "new_tab", "Nova aba", priority=True),
-        Binding("ctrl+w", "close_tab", "Fechar aba", priority=True),
+        Binding("ctrl+t", "new_tab", "Nova aba", show=False, priority=True),
+        Binding("ctrl+w", "close_tab", "Fechar aba", show=False, priority=True),
         Binding("alt+right", "switch_tab(1)", "Próxima aba", show=False, priority=True),
         Binding("alt+left", "switch_tab(-1)", "Aba anterior", show=False, priority=True),
         # Priority: inside the editor Ctrl+F would delete the next word.
-        Binding("ctrl+f", "search_columns", "Buscar coluna", priority=True),
-        Binding("ctrl+g", "jump_column", "Ir p/ coluna", priority=True),
-        # Priority: in the editor Ctrl+E would go to the end of the line (End still does).
-        Binding("ctrl+e", "export", "Exportar", priority=True),
-        ("ctrl+r", "show_history", "Histórico"),
-        ("ctrl+l", "focus_editor", "Editor"),
-        ("ctrl+b", "toggle_catalog", "Catálogo"),
-        ("ctrl+q", "quit", "Sair"),
+        Binding("ctrl+f", "search_columns", "Buscar coluna", show=False, priority=True),
+        Binding("ctrl+g", "jump_column", "Ir p/ coluna", show=False, priority=True),
+        Binding("ctrl+r", "show_history", "Histórico", show=False),
+        Binding("ctrl+l", "focus_editor", "Editor", show=False),
+        Binding("ctrl+b", "toggle_catalog", "Catálogo", show=False),
     ]
 
     def __init__(
@@ -545,6 +554,13 @@ class QueryDeckApp(App[None]):
         self.call_from_thread(self.notify, message, timeout=10)
 
     # --- misc -----------------------------------------------------------------
+
+    def action_show_help(self) -> None:
+        # Works over any window; pressed again with the list open, it closes.
+        if isinstance(self.screen, HelpScreen):
+            self.screen.dismiss(None)
+        else:
+            self.push_screen(HelpScreen())
 
     def action_focus_editor(self) -> None:
         self.active_tab.editor.focus()

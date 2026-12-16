@@ -28,7 +28,7 @@ SELECT 1 AS pronto;
 class ResultTable(DataTable):
     """Result grid where Enter or a double click opens the row sheet."""
 
-    BINDINGS = [Binding("enter", "open_row", "Ver linha")]
+    BINDINGS = [Binding("enter", "open_row", "Ver linha", show=False)]
 
     class RowOpened(Message):
         def __init__(self, row_index: int) -> None:

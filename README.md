@@ -38,10 +38,29 @@ tabela em lotes, sem travar a tela. Use `--limit N` para limitar.
 Também é possível omitir a URL. Nesse caso o QueryDeck abre uma tela de conexão.
 Use `--allow-write` somente quando quiser liberar comandos de alteração.
 
+### Banco de exemplo para testes
+
+Sem nenhum banco à mão, gere um SQLite com dados fictícios (loja com clientes, pedidos,
+pagamentos, logs e uma view; tabelas largas, `NULL`, textos longos, JSON e valores
+decimais):
+
+```bash
+python scripts/banco_exemplo.py               # cria exemplo.db na pasta atual
+querydeck sqlite:///exemplo.db
+```
+
+Use `--clientes N` para mudar o tamanho e `--substituir` para recriar. O script usa só a
+biblioteca padrão do Python, e os arquivos `.db` ficam fora do Git.
+
 ## Atalhos
+
+O rodapé mostra só Executar, Exportar, Ver comandos e Sair. `F1` ou `Ctrl+O` abre a lista
+com todos os atalhos, com filtro (no GNOME Terminal o `F1` abre a ajuda do próprio
+terminal; use `Ctrl+O`).
 
 | Atalho | Ação |
 | --- | --- |
+| `F1` ou `Ctrl+O` | ver todos os comandos |
 | `F5` ou `Ctrl+J` | executar a consulta ou seleção atual |
 | `Enter` ou duplo clique | abrir a ficha da linha (`campo: valor`) |
 | `↑`/`↓` na ficha | linha anterior/próxima |
