@@ -10,7 +10,7 @@ from textual.widgets import Footer, Header, Static, TabbedContent, Tree
 from textual.widgets.tree import TreeNode
 
 from querydeck.catalog import CatalogFilter, CatalogTree, TableDetailScreen, TableRef, column_label
-from querydeck.database import ColumnHit, ColumnInfo, Database, QueryResult
+from querydeck.database import ColumnHit, ColumnInfo, Database, QueryResult, Transaction
 from querydeck.export import TABLE_CHOICES, ExportScreen, export_directory, write_export
 from querydeck.finder import ColumnJumpScreen, ColumnSearchScreen
 from querydeck.help import HelpScreen
@@ -18,6 +18,7 @@ from querydeck.history import HistoryEntry, HistoryScreen, QueryHistory
 from querydeck.row_detail import RowDetailScreen
 from querydeck.security import validate_read_only
 from querydeck.tabs import QueryTab
+from querydeck.writes import PREVIEW_ROWS, TransactionScreen, WritePlan, WritePreviewScreen, analyze_write
 
 
 class QueryDeckApp(App[None]):
@@ -53,6 +54,8 @@ class QueryDeckApp(App[None]):
         # Most terminals send Ctrl+Enter as a plain Enter, so F5/Ctrl+J are the
         # shortcuts that work everywhere (including over SSH).
         Binding("f5,ctrl+j,ctrl+enter", "run_query", "Executar", priority=True),
+        # Shown only while the current tab has an uncommitted change (check_action).
+        Binding("f8", "transaction", "COMMIT/ROLLBACK", priority=True),
         # Priority: in the editor Ctrl+E would go to the end of the line (End still does).
         Binding("ctrl+e", "export", "Exportar", priority=True),
         # GNOME Terminal takes F1 for its own help, hence Ctrl+O too.
@@ -96,6 +99,12 @@ class QueryDeckApp(App[None]):
         self._column_index: list[ColumnHit] | None = None
         # Column to put the catalog cursor on once its table's columns are loaded.
         self._pending_column: tuple[TableRef, str] | None = None
+        # Uncommitted transactions of every tab, rolled back when the app closes.
+        self._open_transactions: set[Transaction] = set()
+        # Kept as references: with a window open (preview, history…) the app's
+        # query_one() searches only that window and would not find them.
+        self._tabs = TabbedContent(id="tabs")
+        self._status = Static(self.connection_status, id="status")
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -105,9 +114,9 @@ class QueryDeckApp(App[None]):
                 yield CatalogFilter(placeholder="Filtrar tabelas", id="catalog-filter")
                 yield CatalogTree("banco", id="catalog")
             with Vertical(id="main"):
-                with TabbedContent(id="tabs"):
+                with self._tabs:
                     yield QueryTab(1)
-        yield Static(self.connection_status, id="status")
+        yield self._status
         yield Footer()
 
     def on_mount(self) -> None:
@@ -118,7 +127,7 @@ class QueryDeckApp(App[None]):
 
     @property
     def active_tab(self) -> QueryTab:
-        return self.query_one("#tabs", TabbedContent).active_pane  # type: ignore[return-value]
+        return self._tabs.active_pane  # type: ignore[return-value]
 
     def _tabs_blocked(self) -> bool:
         # Priority bindings also fire over dialogs (row sheet, history…).
@@ -129,7 +138,7 @@ class QueryDeckApp(App[None]):
             return
         self._tab_counter += 1
         tab = QueryTab(self._tab_counter)
-        tabs = self.query_one("#tabs", TabbedContent)
+        tabs = self._tabs
         await tabs.add_pane(tab)
         tabs.active = tab.id
         self.call_after_refresh(tab.editor.focus)
@@ -137,21 +146,27 @@ class QueryDeckApp(App[None]):
     def action_close_tab(self) -> None:
         if self._tabs_blocked():
             return
-        if len(self.query(QueryTab)) <= 1:
+        if len(self._tabs.query(QueryTab)) <= 1:
             self.notify("A última aba não pode ser fechada.", severity="warning")
             return
-        self.query_one("#tabs", TabbedContent).remove_pane(self.active_tab.id)
+        tab = self.active_tab
+        if tab.transaction is not None:
+            # Closing without deciding undoes the pending changes.
+            transaction, tab.transaction = tab.transaction, None
+            self._end_transaction(tab, transaction, commit=False, closing=True)
+        self._tabs.remove_pane(tab.id)
 
     def action_switch_tab(self, step: int) -> None:
         if self._tabs_blocked():
             return
-        panes = list(self.query(QueryTab))
+        panes = list(self._tabs.query(QueryTab))
         index = panes.index(self.active_tab)
-        self.query_one("#tabs", TabbedContent).active = panes[(index + step) % len(panes)].id
+        self._tabs.active = panes[(index + step) % len(panes)].id
 
     @on(TabbedContent.TabActivated, "#tabs")
     def _tab_activated(self, event: TabbedContent.TabActivated) -> None:
         self.refresh_status()
+        self.refresh_bindings()
         if isinstance(event.pane, QueryTab):
             self.call_after_refresh(event.pane.editor.focus)
 
@@ -161,9 +176,18 @@ class QueryDeckApp(App[None]):
 
     def refresh_status(self) -> None:
         # active_pane is briefly None while the tabs are being mounted.
-        tab_status = getattr(self.query_one("#tabs", TabbedContent).active_pane, "status_text", "")
-        text = f"{self.connection_status}  │  {tab_status}" if tab_status else self.connection_status
-        self.query_one("#status", Static).update(text)
+        pane = self._tabs.active_pane
+        tab_status = getattr(pane, "status_text", "")
+        text = Text(f"{self.connection_status}  │  {tab_status}" if tab_status else self.connection_status)
+        transaction = getattr(pane, "transaction", None)
+        if transaction is not None:
+            text.append("  │  ")
+            text.append(
+                f" TRANSAÇÃO ABERTA: {len(transaction.statements)} comando(s), "
+                f"{transaction.affected} linha(s) • F8 COMMIT/ROLLBACK ",
+                style="bold black on yellow",
+            )
+        self._status.update(text)
 
     def _set_connection_status(self, message: str) -> None:
         self.connection_status = message
@@ -210,13 +234,30 @@ class QueryDeckApp(App[None]):
         if not self.database:
             tab.show_error("Conecte a um banco antes de executar a consulta.")
             return
+        if tab.busy and tab.transaction is not None:
+            self.notify("Aguarde: o comando anterior desta aba ainda está rodando.", severity="warning")
+            return
         sql = tab.editor.selected_text.strip() or tab.editor.text.strip()
         if not self.allow_write:
             valid, message = validate_read_only(sql)
             if not valid:
                 tab.show_error(message)
                 return
+        else:
+            try:
+                plan = analyze_write(sql, self.database.url.get_backend_name())
+            except ValueError as error:
+                tab.show_error(str(error))
+                return
+            if plan is not None:
+                # A writing command: show what it will change before running it.
+                tab.query_generation += 1
+                tab.busy = True
+                tab.set_status("Montando a prévia da alteração…")
+                self._prepare_write(tab, sql, plan, tab.query_generation)
+                return
         tab.query_generation += 1
+        tab.busy = True
         tab.set_status("Executando consulta…")
         self._execute_query(tab, sql, tab.query_generation)
 
@@ -226,7 +267,8 @@ class QueryDeckApp(App[None]):
         assert self.database is not None
         label = self.database.short_label
         try:
-            result = self.database.execute(sql)
+            # With a pending transaction the SELECT sees the changes not saved yet.
+            result = tab.transaction.run(sql) if tab.transaction else self.database.execute(sql)
         except Exception as error:
             self._remember(HistoryEntry(sql, label, error=str(error)))
             self.call_from_thread(self._deliver_error, tab, generation, f"Erro na consulta: {error}")
@@ -237,15 +279,204 @@ class QueryDeckApp(App[None]):
 
     def _tab_still_wants(self, tab: QueryTab, generation: int) -> bool:
         # The tab may have been closed, or a newer query started there meanwhile.
-        return generation == tab.query_generation and tab in self.query(QueryTab)
+        return generation == tab.query_generation and tab in self._tabs.query(QueryTab)
 
-    def _deliver_result(self, tab: QueryTab, generation: int, result: QueryResult) -> None:
+    def _deliver_result(self, tab: QueryTab, generation: int, result: QueryResult, pending: bool = False) -> None:
+        tab.busy = False
         if self._tab_still_wants(tab, generation):
-            tab.show_result(result, allow_write=self.allow_write)
+            tab.show_result(result, allow_write=self.allow_write, pending=pending)
 
     def _deliver_error(self, tab: QueryTab, generation: int, message: str) -> None:
+        tab.busy = False
         if self._tab_still_wants(tab, generation):
             tab.show_error(message)
+
+    # --- safer writes (only with --allow-write) ---------------------------------
+
+    @work(thread=True, group="query")
+    def _prepare_write(self, tab: QueryTab, sql: str, plan: WritePlan, generation: int) -> None:
+        """Open the tab's transaction (if needed) and run the preview SELECTs in it."""
+        assert self.database is not None
+        transaction = tab.transaction
+        if transaction is None:
+            try:
+                transaction = self.database.begin()
+            except Exception as error:
+                self.call_from_thread(self._deliver_error, tab, generation, f"Falha ao abrir a transação: {error}")
+                return
+        count: int | None = None
+        preview: QueryResult | None = None
+        error: str | None = None
+        if plan.previewable:
+            assert plan.count_sql and plan.preview_sql
+            try:
+                count, preview = transaction.preview(plan.count_sql, plan.preview_sql, PREVIEW_ROWS)
+            except Exception as problem:
+                error = str(getattr(problem, "orig", None) or problem)
+        self.call_from_thread(self._show_write_preview, tab, sql, plan, transaction, generation, count, preview, error)
+
+    def _show_write_preview(
+        self,
+        tab: QueryTab,
+        sql: str,
+        plan: WritePlan,
+        transaction: Transaction,
+        generation: int,
+        count: int | None,
+        preview: QueryResult | None,
+        error: str | None,
+    ) -> None:
+        tab.busy = False
+        if tab.transaction is None:
+            tab.transaction = transaction
+            self._open_transactions.add(transaction)
+        if not self._tab_still_wants(tab, generation):
+            self._discard_if_empty(tab)
+            return
+        tab.set_status("Aguardando confirmação…")
+        assert self.database is not None
+        screen = WritePreviewScreen(
+            plan, count=count, preview=preview, error=error, backend=self.database.url.get_backend_name()
+        )
+        self.push_screen(screen, lambda confirmed: self._write_confirmed(tab, sql, plan, count, confirmed))
+
+    def _write_confirmed(self, tab: QueryTab, sql: str, plan: WritePlan, count: int | None, confirmed: bool | None) -> None:
+        if not confirmed:
+            self._discard_if_empty(tab)
+            tab.set_status("Alteração cancelada; nada foi executado")
+            self.notify("Cancelado: o comando não foi executado.", timeout=3)
+            return
+        tab.query_generation += 1
+        tab.busy = True
+        tab.set_status("Executando a alteração (ainda sem gravar)…")
+        self._execute_write(tab, sql, plan, count, tab.query_generation)
+
+    @work(thread=True, group="query")
+    def _execute_write(self, tab: QueryTab, sql: str, plan: WritePlan, expected: int | None, generation: int) -> None:
+        assert self.database is not None and tab.transaction is not None
+        transaction = tab.transaction
+        label = self.database.short_label
+        try:
+            result = transaction.run(sql)
+        except Exception as error:
+            self._remember(HistoryEntry(sql, label, error=str(error)))
+            self.call_from_thread(self._write_failed, tab, generation, f"Erro na alteração: {error}")
+            return
+        self._remember(HistoryEntry(sql, label, elapsed_ms=round(result.elapsed_ms, 1)))
+        transaction.record(result)
+        backend = self.database.url.get_backend_name()
+        if plan.implicit_commit and backend in {"mysql", "mariadb"}:
+            # The server already saved everything (implicit COMMIT): close it.
+            try:
+                transaction.commit()
+            except Exception:
+                pass
+            self.call_from_thread(self._transaction_closed, tab, transaction, None)
+            self.call_from_thread(self._deliver_result, tab, generation, result)
+            return
+        self.call_from_thread(self._write_done, tab, generation, result, plan, expected)
+
+    def _write_failed(self, tab: QueryTab, generation: int, message: str) -> None:
+        self._deliver_error(tab, generation, message)
+        self._discard_if_empty(tab)
+
+    def _write_done(self, tab: QueryTab, generation: int, result: QueryResult, plan: WritePlan, expected: int | None) -> None:
+        self._deliver_result(tab, generation, result, pending=True)
+        self.refresh_status()
+        self.refresh_bindings()
+        changed = "" if result.affected is None else f": {result.affected} linha(s) afetada(s)"
+        headline = f"{plan.verb} executado{changed}."
+        if expected is not None and result.affected is not None and expected != result.affected:
+            headline += f"\n[bold red]Atenção: a prévia indicava {expected} linha(s).[/bold red]"
+        self._ask_transaction(tab, headline)
+
+    def _ask_transaction(self, tab: QueryTab, headline: str = "") -> None:
+        transaction = tab.transaction
+        if transaction is None:
+            return
+        self.push_screen(
+            TransactionScreen(headline, list(transaction.statements), transaction.affected),
+            lambda choice: self._transaction_chosen(tab, choice),
+        )
+
+    def _transaction_chosen(self, tab: QueryTab, choice: str | None) -> None:
+        if choice is None:
+            self.notify("Transação continua aberta: confira com SELECT nesta aba. F8 para COMMIT ou ROLLBACK.")
+            return
+        if tab.transaction is None:
+            return
+        tab.busy = True
+        tab.set_status("Gravando (COMMIT)…" if choice == "commit" else "Desfazendo (ROLLBACK)…")
+        self._end_transaction(tab, tab.transaction, commit=choice == "commit")
+
+    @work(thread=True, group="transaction")
+    def _end_transaction(self, tab: QueryTab, transaction: Transaction, *, commit: bool, closing: bool = False) -> None:
+        statements, affected = len(transaction.statements), transaction.affected
+        try:
+            if commit:
+                transaction.commit()
+            else:
+                transaction.rollback()
+        except Exception as error:
+            if not transaction.closed:
+                try:
+                    transaction.rollback()
+                except Exception:
+                    pass
+            message = f"{'COMMIT' if commit else 'ROLLBACK'} falhou: {error}"
+            self.call_from_thread(self._transaction_closed, tab, transaction, message)
+            return
+        if commit:
+            message = f"Gravado (COMMIT): {statements} comando(s), {affected} linha(s)."
+        elif closing:
+            message = f"Aba fechada: {statements} comando(s) desfeito(s) (ROLLBACK)." if statements else None
+        else:
+            message = f"Desfeito (ROLLBACK): {statements} comando(s), {affected} linha(s)."
+        self.call_from_thread(self._transaction_closed, tab, transaction, message, commit)
+
+    def _transaction_closed(
+        self, tab: QueryTab, transaction: Transaction, message: str | None, committed: bool = False
+    ) -> None:
+        self._open_transactions.discard(transaction)
+        if tab.transaction is transaction:
+            tab.transaction = None
+            tab.busy = False
+            if message and tab in self._tabs.query(QueryTab):
+                tab.set_status(message)
+                tab.messages.write(f"[bold {'green' if committed else 'yellow'}]{message}[/]")
+        if message:
+            self.notify(message, severity="error" if "falhou" in message else "information")
+        self.refresh_status()
+        self.refresh_bindings()
+
+    def _discard_if_empty(self, tab: QueryTab) -> None:
+        """Close a transaction opened only for a preview that was not run."""
+        transaction = tab.transaction
+        if transaction is not None and not transaction.statements:
+            # Detached now, so a new command never runs on a connection being closed.
+            tab.transaction = None
+            self._end_transaction(tab, transaction, commit=False, closing=True)
+
+    def action_transaction(self) -> None:
+        if self._tabs_blocked():
+            return
+        tab = self.active_tab
+        if tab.transaction is None:
+            return
+        if tab.busy:
+            self.notify("Aguarde: o comando anterior desta aba ainda está rodando.", severity="warning")
+            return
+        self._ask_transaction(tab)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # F8 appears in the footer only while the current tab has a transaction open.
+        if action == "transaction":
+            try:
+                pane = self._tabs.active_pane
+            except Exception:
+                return False
+            return getattr(pane, "transaction", None) is not None
+        return True
 
     # --- history --------------------------------------------------------------
 
@@ -539,5 +770,12 @@ class QueryDeckApp(App[None]):
             search.focus()
 
     def on_unmount(self) -> None:
+        # Leaving without COMMIT undoes the pending changes (dispose alone would
+        # not close connections still held by a tab).
+        for transaction in list(self._open_transactions):
+            try:
+                transaction.rollback()
+            except Exception:
+                pass
         if self.database:
             self.database.dispose()

@@ -36,6 +36,11 @@ HELP_ENTRIES: list[tuple[str, str, str]] = [
     ("Catálogo", "clique ou Espaço", "expandir / recolher as colunas de uma tabela"),
     ("Catálogo", "Enter ou duplo clique", "abrir a janela de colunas (tipo, nulo, chave, comentário)"),
     ("Busca", "Ctrl+F", "buscar uma coluna no banco inteiro (nome, tabela.coluna ou comentário)"),
+    ("Alterações", "--allow-write", "liberar UPDATE/DELETE/INSERT (sem ele, tudo é somente leitura)"),
+    ("Alterações", "F5 num UPDATE/DELETE", "mostra quais e quantas linhas mudam; Enter executa, Esc cancela"),
+    ("Alterações", "depois de executar", "nada é gravado ainda: C = COMMIT, D = ROLLBACK, Esc = decidir depois"),
+    ("Alterações", "F8", "transação aberta: escolher COMMIT ou ROLLBACK"),
+    ("Alterações", "fechar aba ou sair", "sem COMMIT, as alterações pendentes são desfeitas"),
     ("Terminal", "Shift + arrastar", "selecionar texto da tela para copiar"),
 ]
 

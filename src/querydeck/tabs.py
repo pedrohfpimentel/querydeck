@@ -11,7 +11,7 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import DataTable, RichLog, TabPane, TextArea
 
-from querydeck.database import QueryResult
+from querydeck.database import QueryResult, Transaction
 from querydeck.row_detail import RowDetailScreen
 
 ROW_BATCH = 2000
@@ -80,6 +80,10 @@ class QueryTab(TabPane):
         self._initial_sql = sql
         self.status_text = ""
         self.last_result: QueryResult | None = None
+        # With --allow-write: the uncommitted transaction of this tab (writes.py).
+        self.transaction: Transaction | None = None
+        # True while a command runs; the transaction's connection takes one at a time.
+        self.busy = False
         # Bumped when a query starts: a slower, older query must not overwrite a newer one.
         self.query_generation = 0
         # Bumped when a result or error is shown, so batches of an older result stop.
@@ -108,14 +112,19 @@ class QueryTab(TabPane):
         self.status_text = message
         self.post_message(self.StatusChanged())
 
-    def show_result(self, result: QueryResult, *, allow_write: bool) -> None:
+    def show_result(self, result: QueryResult, *, allow_write: bool, pending: bool = False) -> None:
         self._render_generation += 1
         self.last_result = result
         table, messages = self.table, self.messages
         if not result.columns:
             # UPDATE, DELETE, DDL…: there is no table to show, only what changed.
             changed = "" if result.affected is None else f"{result.affected} linha(s) afetada(s)"
-            if allow_write:
+            if pending:
+                outcome = (
+                    "[bold yellow]Comando executado, mas ainda NÃO gravado.[/bold yellow] "
+                    "Confira com SELECT nesta aba; F8 para COMMIT ou ROLLBACK."
+                )
+            elif allow_write:
                 outcome = "[bold green]Comando executado e gravado.[/bold green]"
             else:
                 outcome = "[bold yellow]Comando executado, mas nada foi gravado (modo somente leitura).[/bold yellow]"

@@ -142,6 +142,10 @@ async def test_evidence_of_a_command_without_table(tmp_path) -> None:
         app.active_tab.editor.text = "CREATE TABLE t (x INTEGER)"
         await pilot.press("f5")
         await pilot.pause(0.3)
+        await pilot.press("enter")  # confirm in the preview window
+        await pilot.pause(0.3)
+        await pilot.press("c")  # COMMIT
+        await pilot.pause(0.3)
 
         await pilot.press("ctrl+e")
         await pilot.pause()

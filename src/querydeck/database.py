@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import getpass
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -180,31 +181,37 @@ class Database:
             connection.execute(text("SELECT 1"))
 
     def execute(self, sql: str) -> QueryResult:
+        with self.engine.connect() as connection:
+            result = self.run(connection, sql)
+            self._finish(connection)
+        return result
+
+    def run(self, connection: Connection, sql: str, *, limit: int | None = None) -> QueryResult:
+        """Run one statement on the given connection, without commit or rollback."""
+        limit = limit or self.row_limit
         # Kept with the result for exports and evidence.
         context = {"sql": sql, "database": self.short_label, "executed_at": datetime.now().replace(microsecond=0)}
         started = perf_counter()
-        with self.engine.connect() as connection:
-            # Send the SQL to the driver exactly as typed. text() would read
-            # ":name" as a bind parameter (breaking literals like '{"a":1}'), and
-            # no_parameters keeps drivers such as PyMySQL from treating "%" in
-            # LIKE '%x%' as a format placeholder.
-            cursor = connection.exec_driver_sql(sql, execution_options={"no_parameters": True})
-            if not cursor.returns_rows:
-                affected = cursor.rowcount if cursor.rowcount >= 0 else None
-                self._finish(connection)
-                return QueryResult([], [], (perf_counter() - started) * 1000, affected=affected, **context)
-            columns = list(cursor.keys())
-            if self.row_limit is None:
-                fetched = cursor.fetchall()
-            else:
-                fetched = cursor.fetchmany(self.row_limit + 1)
-            rows = [tuple(row) for row in fetched]
-            cursor.close()
-            self._finish(connection)
-        truncated = self.row_limit is not None and len(rows) > self.row_limit
+        # Send the SQL to the driver exactly as typed. text() would read
+        # ":name" as a bind parameter (breaking literals like '{"a":1}'), and
+        # no_parameters keeps drivers such as PyMySQL from treating "%" in
+        # LIKE '%x%' as a format placeholder.
+        cursor = connection.exec_driver_sql(sql, execution_options={"no_parameters": True})
+        if not cursor.returns_rows:
+            affected = cursor.rowcount if cursor.rowcount >= 0 else None
+            return QueryResult([], [], (perf_counter() - started) * 1000, affected=affected, **context)
+        columns = list(cursor.keys())
+        fetched = cursor.fetchall() if limit is None else cursor.fetchmany(limit + 1)
+        rows = [tuple(row) for row in fetched]
+        cursor.close()
+        truncated = limit is not None and len(rows) > limit
         if truncated:
-            rows = rows[: self.row_limit]
+            rows = rows[:limit]
         return QueryResult(columns, rows, (perf_counter() - started) * 1000, truncated, **context)
+
+    def begin(self) -> Transaction:
+        """A connection with an open transaction, for the safer writes (writes.py)."""
+        return Transaction(self)
 
     def _finish(self, connection: Connection) -> None:
         # SQLAlchemy 2 rolls back whatever is not committed when the connection
@@ -316,3 +323,63 @@ class Database:
 
     def dispose(self) -> None:
         self.engine.dispose()
+
+
+class Transaction:
+    """One connection kept open with an uncommitted transaction (one per tab).
+
+    Every statement of the tab runs here until COMMIT or ROLLBACK, so a SELECT
+    sees the changes not saved yet. Use it from one thread at a time.
+    """
+
+    def __init__(self, database: Database) -> None:
+        self.database = database
+        self.connection = database.engine.connect()
+        try:
+            self._outer = self.connection.begin()
+        except Exception:
+            self.connection.close()
+            raise
+        self.statements: list[str] = []
+        self.affected = 0
+        self.closed = False
+
+    def _guard(self) -> Any:
+        # In PostgreSQL an error aborts the whole transaction (only ROLLBACK
+        # works after it). A savepoint per statement undoes just that statement,
+        # as MySQL and SQLite already do on their own.
+        if self.database.url.get_backend_name() == "postgresql":
+            return self.connection.begin_nested()
+        return nullcontext()
+
+    def run(self, sql: str) -> QueryResult:
+        with self._guard():
+            return self.database.run(self.connection, sql)
+
+    def record(self, result: QueryResult) -> None:
+        """Count a writing command as pending in this transaction."""
+        self.statements.append(result.sql)
+        self.affected += result.affected or 0
+
+    def preview(self, count_sql: str, preview_sql: str, rows: int) -> tuple[int, QueryResult]:
+        with self._guard():
+            count = self.connection.exec_driver_sql(count_sql, execution_options={"no_parameters": True}).scalar()
+            result = self.database.run(self.connection, preview_sql, limit=rows)
+        return int(count or 0), result
+
+    def commit(self) -> None:
+        try:
+            self._outer.commit()
+        finally:
+            self._close()
+
+    def rollback(self) -> None:
+        try:
+            if self._outer.is_active:
+                self._outer.rollback()
+        finally:
+            self._close()
+
+    def _close(self) -> None:
+        self.closed = True
+        self.connection.close()

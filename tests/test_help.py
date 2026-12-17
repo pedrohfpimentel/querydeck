@@ -7,7 +7,8 @@ from querydeck.help import HelpScreen
 
 def test_footer_shows_only_the_main_commands() -> None:
     shown = [binding.description for binding in QueryDeckApp.BINDINGS if binding.show]
-    assert shown == ["Executar", "Exportar", "Ver comandos", "Sair"]
+    # COMMIT/ROLLBACK (F8) only appears while a transaction is open (check_action).
+    assert shown == ["Executar", "COMMIT/ROLLBACK", "Exportar", "Ver comandos", "Sair"]
 
 
 def test_sqlite_label_keeps_the_windows_path_readable() -> None:

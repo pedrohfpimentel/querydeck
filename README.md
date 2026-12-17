@@ -150,8 +150,35 @@ No modo padrão (somente leitura) há três barreiras:
 
 O modo somente leitura do servidor impede alterações de dados, mas não funções de efeito
 imediato; por isso o filtro continua sendo a primeira barreira.
-- Com `--allow-write`, cada comando é gravado (`COMMIT`) assim que termina, e a tela
-  mostra quantas linhas foram afetadas. Não há como desfazer depois.
 - Senhas nunca aparecem na barra de status.
 - Para produção, prefira um usuário do banco que já tenha permissão apenas de leitura.
+
+## Alterações (`--allow-write`)
+
+Com `--allow-write`, comandos de alteração são liberados, mas nada é gravado sem você ver
+e decidir:
+
+1. **Prévia.** Ao executar um `UPDATE` ou `DELETE`, o QueryDeck monta um `SELECT` com o
+   mesmo `WHERE` e mostra **quantas e quais linhas** serão afetadas. No `UPDATE`, cada
+   linha começa com as colunas alteradas em "(atual)" e "(novo)". Sem `WHERE`, o aviso é
+   em vermelho: todas as linhas da tabela. `Enter` executa; `Esc` cancela.
+2. **Transação aberta.** O comando roda sem `COMMIT`. Escolha `C` (COMMIT, grava),
+   `D` (ROLLBACK, desfaz) ou `Esc` para conferir antes com um `SELECT` na mesma aba, que
+   já enxerga a alteração. A barra de status mostra "TRANSAÇÃO ABERTA" e `F8` volta à
+   escolha. Vários comandos na mesma aba entram na mesma transação.
+3. **Fechar a aba ou sair sem decidir desfaz** as alterações pendentes.
+
+Limites:
+
+- A prévia existe só para a forma simples: uma tabela (com ou sem apelido), `SET`,
+  `WHERE`, `ORDER BY` e `LIMIT`. Com `JOIN`, várias tabelas, `INSERT` e outros, o
+  QueryDeck não adivinha: avisa que não há prévia e pede confirmação, e o comando roda
+  na transação do mesmo jeito.
+- `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `GRANT` e `REVOKE` gravam na hora no
+  MySQL/MariaDB (COMMIT implícito, inclusive do que estiver pendente) e não têm
+  ROLLBACK; a janela avisa antes.
+- No MySQL, um `SET a = a + 1, b = a` usa o valor novo de `a` em `b`; a prévia mostra
+  cada expressão com os valores atuais.
+- Enquanto a transação está aberta, as linhas alteradas ficam travadas para outros
+  usuários: decida logo, principalmente em produção.
 
